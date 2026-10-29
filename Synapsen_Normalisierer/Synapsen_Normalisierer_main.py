@@ -77,18 +77,8 @@ try:
 except ImportError:
     # logging_setup.py がない場合のフォールバック（print出力）
     print("Warning: logging_setup.py not found. Logging disabled.")
+    logger = logging.getLogger()
 
-    class MockLogger:
-        def info(self, msg):
-            print(f"[INFO] {msg}")
-
-        def error(self, msg, exc_info=None):
-            print(f"[ERROR] {msg} {exc_info if exc_info else ''}")
-
-        def warning(self, msg):
-            print(f"[WARN] {msg}")
-
-    logger = MockLogger()
 # ==============================================================================
 
 
