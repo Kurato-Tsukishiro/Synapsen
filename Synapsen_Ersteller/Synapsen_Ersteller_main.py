@@ -429,7 +429,7 @@ class Synapsen_Ersteller(ctk.CTk):
             self.reportlab_font = expanded_reportlab_font
         else:
             # configの値が相対パスの場合、config_dir と結合する
-            self.reportlab_font = os.path.join(config_dir, expanded_path)
+            self.reportlab_font = os.path.join(config_dir, expanded_reportlab_font)
 
         self.reportlab_author = config.get(section_name, "author", fallback="Your Name")
         self.reportlab_title_prefix = config.get(
