@@ -359,7 +359,7 @@ class ConfigEditorWindow(ctk.CTkToplevel):
             )
             self.config.set(
                 "Automation",
-                "create_individual_csv",
+                "enable_on_this_day",
                 str(self.var_onthisday.get()).lower(),
             )
 
