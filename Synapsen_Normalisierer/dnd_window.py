@@ -34,6 +34,7 @@ from pdf_utils import (
     extract_pdf_pages,
     transplant_ocr_text_from_pdf,
     run_yomitoku_ocr,
+    extract_book_note_info,
 )
 
 import logging
@@ -1277,10 +1278,7 @@ class DragAndDropWindow(ctk.CTkToplevel, tkinterdnd2.TkinterDnD.DnDWrapper):
 
             # --- [ステップ3-II: YomiTokuによるOCR化を実行] ---
             # 正規化後のOCRではレイアウトの崩れが発生したため、それを防ぐ為に正規化前に実行している
-            if (
-                current_ocr_engine == OCREngineType.YomiToku
-                and not is_ocr_file_exists
-            ):
+            if current_ocr_engine == OCREngineType.YomiToku and not is_ocr_file_exists:
                 try:
                     # 既存テキストの使用が可能か（Trueの場合、OCRをスキップしてテキストを再利用）
                     should_use_existing_text = (
@@ -1344,6 +1342,12 @@ class DragAndDropWindow(ctk.CTkToplevel, tkinterdnd2.TkinterDnD.DnDWrapper):
             )
             self.parent_app.update_idletasks()
 
+            # 出力ベース名から BookCard / BookNote 情報を抽出
+            book_note_info = extract_book_note_info(output_base_name)
+            additional_metadata = (
+                {"BookNoteInfo": book_note_info} if book_note_info else None
+            )
+
             add_metadata_to_clip(
                 str(final_output_pdf),
                 font_path,
@@ -1359,6 +1363,7 @@ class DragAndDropWindow(ctk.CTkToplevel, tkinterdnd2.TkinterDnD.DnDWrapper):
                 cited_keys_list=cited_keys_list,
                 refs_qr_size_pt=refs_qr_size_pt,
                 extra_keywords=extra_keywords,
+                additional_metadata=additional_metadata,
             )
 
         messagebox.showinfo(
@@ -1638,6 +1643,12 @@ class DragAndDropWindow(ctk.CTkToplevel, tkinterdnd2.TkinterDnD.DnDWrapper):
         self.parent_app.status_label.configure(text="メタデータを追記中...")
         self.parent_app.update_idletasks()
 
+        # 統合後ファイル名から BookCard / BookNote 情報を抽出
+        book_note_info = extract_book_note_info(output_merged_name)
+        additional_metadata = (
+            {"BookNoteInfo": book_note_info} if book_note_info else None
+        )
+
         add_metadata_to_clip(
             str(final_output_pdf),
             font_path,
@@ -1653,6 +1664,7 @@ class DragAndDropWindow(ctk.CTkToplevel, tkinterdnd2.TkinterDnD.DnDWrapper):
             cited_keys_list=cited_keys_list,
             refs_qr_size_pt=refs_qr_size_pt,
             extra_keywords=extra_keywords,
+            additional_metadata=additional_metadata,
         )
 
         messagebox.showinfo(

@@ -52,6 +52,15 @@ LAYOUT_MARGINS = {
     "A5": {"top": 2.0, "bottom": 2.5, "left": 0.8, "right": 0.8},
 }
 
+# [BookCard_ISBN_978-4-...] / [BookNote_MAG_12345-202605] 等にマッチ
+_BOOK_NOTE_TAG_PATTERN = re.compile(
+    r"^(BookCard|BookNote)_([A-Za-z0-9]+)_(.+)$", re.IGNORECASE
+)
+# 半角・全角ハイフン類および空白の除去用パターン
+_CODE_STRIP_PATTERN = re.compile(r"[-‐‑‒–—―−\s]+")
+# Subject内の <synapsen>...</synapsen> 抽出用パターン
+_SYNAPSEN_META_PATTERN = re.compile(r"<synapsen>(.*?)</synapsen>", re.DOTALL)
+
 # ==============================================================================
 
 
@@ -80,15 +89,20 @@ def hex_to_rgb_tuple(hex_color: str) -> tuple[float, float, float] | None:
 
 
 def embed_normalization_metadata(
-    pdf_path_str: str, extra_tags: list[str] = None
+    pdf_path_str: str,
+    extra_tags: list[str] | None = None,
+    additional_metadata: dict | None = None,
 ) -> None:
     """
-    PDFのメタデータ(Keywords)に 次回以降の正規化処理でサイズ変更をスキップするフラグ'Synapsen:SkipNormalization' を追記し、
-    同時にファイル名から抽出された追加タグ (extra_tags) も埋め込みます。
+    PDFのメタデータ(Keywords)に次回以降の正規化処理でサイズ変更をスキップするフラグ
+    'Synapsen:SkipNormalization' を追記し、追加タグ (extra_tags) や
+    カスタムメタデータ (additional_metadata) も埋め込みます。
 
     Args:
         pdf_path_str (str): 対象PDFファイルのパス。
-        extra_tags (list[str], optional): 埋め込む追加タグのリスト。
+        extra_tags (list[str] | None, optional): 埋め込む追加タグのリスト。
+        additional_metadata (dict | None, optional):
+            Subject内の `<synapsen>...</synapsen>` にマージする辞書データ。
     """
     doc = None
     try:
@@ -117,6 +131,13 @@ def embed_normalization_metadata(
         new_metadata = current_metadata.copy()
         new_metadata["keywords"] = new_keywords
 
+        # カスタムメタデータ (<synapsen>JSON) があれば Subject にマージ
+        if additional_metadata:
+            current_subject = new_metadata.get("subject", "") or ""
+            new_metadata["subject"] = _merge_synapsen_subject_metadata(
+                current_subject, additional_metadata
+            )
+
         doc.set_metadata(new_metadata)
 
         # 増分保存 (高速かつ安全)
@@ -131,6 +152,109 @@ def embed_normalization_metadata(
     finally:
         if doc:
             doc.close()
+
+
+# ==============================================================================
+# BookCard / BookNote 抽出 & Synapsenメタデータマージ用ヘルパー
+# ==============================================================================
+
+def extract_book_note_info(file_name: str) -> dict[str, str] | None:
+    """
+    ファイル名中の角括弧 `[...]` から BookCard / BookNote 情報を抽出します。
+    既存の `[タグ1, タグ2]` 形式との同居（カンマ区切り）にも対応します。
+
+    抽出例:
+        - `[BookCard_ISBN_978-4-00-000000-0]`
+          -> {"type": "Card", "code_type": "ISBN", "code": "9784000000000"}
+        - `[BookNote_MAG_07047-202605]`
+          -> {"type": "Note", "code_type": "MAG", "code": "07047202605"}
+
+    Args:
+        file_name (str): 解析対象のファイル名（ベースネームまたはフルファイル名）。
+
+    Returns:
+        dict[str, str] | None:
+            抽出に成功した場合は `{"type", "code_type", "code"}` の辞書。
+            該当指定がない場合は None。
+    """
+    if not file_name:
+        return None
+
+    for bracket_match in re.finditer(r"\[(.*?)\]", file_name):
+        # 1つの角括弧内に他タグとカンマ区切りで同居している場合も走査する
+        raw_tokens = [t.strip() for t in bracket_match.group(1).split(",")]
+        for token in raw_tokens:
+            tag_match = _BOOK_NOTE_TAG_PATTERN.match(token)
+            if not tag_match:
+                continue
+
+            prefix, raw_code_type, raw_code = tag_match.groups()
+            note_type = "Card" if prefix.lower() == "bookcard" else "Note"
+            code_type = raw_code_type.upper()
+
+            # NFKC正規化後にハイフン類・空白を除去して照合用の表記揺れを吸収
+            normalized_code = unicodedata.normalize("NFKC", raw_code.strip())
+            cleaned_code = _CODE_STRIP_PATTERN.sub("", normalized_code)
+
+            if not cleaned_code:
+                logger.warning(
+                    f"BookNoteInfoのコード部分が空のためスキップ: {token}",
+                    extra={"sensitive": True},
+                )
+                continue
+
+            # ISBN-10 / ISSN の末尾チェックディジット 'x' を大文字に統一
+            if code_type in {"ISBN", "ISSN"}:
+                cleaned_code = cleaned_code.upper()
+
+            return {
+                "type": note_type,
+                "code_type": code_type,
+                "code": cleaned_code,
+            }
+
+    return None
+
+
+def _merge_synapsen_subject_metadata(
+    current_subject: str, new_meta_info: dict
+) -> str:
+    """
+    PDFの Subject フィールドに含まれる既存の `<synapsen>{...}</synapsen>` と
+    新しいメタデータ辞書をマージし、単一の `<synapsen>` ブロックとして再構築します。
+
+    Args:
+        current_subject (str): 現在の PDF Subject 文字列。
+        new_meta_info (dict): 追記・上書きするメタデータ辞書。
+
+    Returns:
+        str: 更新後の Subject 文字列。
+    """
+    merged_meta: dict = {}
+
+    if current_subject:
+        # 既存の <synapsen> ブロックが複数存在しても順番に読み込んで統合する
+        for match in _SYNAPSEN_META_PATTERN.finditer(current_subject):
+            raw_json = match.group(1).strip()
+            if not raw_json:
+                continue
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict):
+                    merged_meta.update(parsed)
+            except json.JSONDecodeError as e:
+                logger.warning(f"既存<synapsen>メタデータのJSON解析に失敗: {e}")
+
+    merged_meta.update(new_meta_info)
+    json_str = json.dumps(merged_meta, ensure_ascii=False)
+
+    # 既存の <synapsen> ブロックを除去し、ユーザー本来のSubjectテキストを保持
+    cleaned_subject = _SYNAPSEN_META_PATTERN.sub("", current_subject or "").strip()
+    if cleaned_subject:
+        return f"{cleaned_subject}\n<synapsen>{json_str}</synapsen>"
+    return f"<synapsen>{json_str}</synapsen>"
+
+# ==============================================================================
 
 
 def add_metadata_to_clip(
@@ -266,11 +390,10 @@ def add_metadata_to_clip(
             meta_info.update(additional_metadata)
 
         if meta_info:
-            # Subjectフィールドの末尾に <synapsen>...</synapsen> で囲んで追記
-            json_str = json.dumps(meta_info, ensure_ascii=False)
+            # 既存の <synapsen>...</synapsen> があればJSONをマージして1つに統合する
             current_subject = new_metadata.get("subject", "") or ""
-            new_metadata["subject"] = (
-                f"{current_subject}\n<synapsen>{json_str}</synapsen>"
+            new_metadata["subject"] = _merge_synapsen_subject_metadata(
+                current_subject, meta_info
             )
 
         # メタデータを適用
@@ -2139,7 +2262,7 @@ def convert_document_to_pdf(
             f"Playwright (HTML->PDF) 実行: {temp_html_path.name}",
             extra={"sensitive": True},
         )
-        pw_instance = sync_playwright().start()
+        pw_instance = sync_playwright().start()  # pyright: ignore[reportOptionalCall]
         browser = pw_instance.chromium.launch()
         page = browser.new_page()
 

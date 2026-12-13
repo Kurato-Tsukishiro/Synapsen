@@ -30,6 +30,7 @@ from pdf_utils import (
     embed_normalization_metadata,
     transplant_ocr_text_from_pdf,
     run_yomitoku_ocr,
+    extract_book_note_info,
 )
 
 current_dir = Path(__file__).parent
@@ -813,6 +814,12 @@ class Synapsen_Normalisierer(ctk.CTk):
                                 if hierarchical_tag not in extracted_tags:
                                     extracted_tags.append(hierarchical_tag)
 
+                # ファイル名から BookCard / BookNote 情報を抽出
+                book_note_info = extract_book_note_info(base_name)
+                additional_metadata = (
+                    {"BookNoteInfo": book_note_info} if book_note_info else None
+                )
+
                 self.status_label.configure(
                     text=f"{status_prefix} メタデータ埋込: {output_base_name}"
                 )
@@ -820,7 +827,9 @@ class Synapsen_Normalisierer(ctk.CTk):
 
                 # 包括的なメタデータ埋め込み関数を呼び出し
                 embed_normalization_metadata(
-                    str(final_output_pdf), extra_tags=extracted_tags
+                    str(final_output_pdf),
+                    extra_tags=extracted_tags,
+                    additional_metadata=additional_metadata,
                 )
 
             messagebox.showinfo(
